@@ -208,6 +208,12 @@ def build_payload(dream, cfg, state, now_ts):
             break
         stamp = datetime.fromtimestamp(m["ts"], tz=timezone.utc).astimezone(dream.LOCAL_TZ)
         item = {"t": stamp.strftime("%Y-%m-%d %H:%M"), "text": text}
+        if dream.fact_source() == "mnemosyne":
+            item["observed_at"] = stamp.isoformat()
+            if m.get("id") is not None:
+                item["source_message_id"] = m["id"]
+            if m.get("session_id"):
+                item["source_session"] = m["session_id"]
         # Who said it: in a private chat "I don't eat gluten" names nobody, and two people's
         # first-person statements in one list could not be told apart (Codex review of 2.7.2).
         if m.get("chat_type"):
@@ -248,6 +254,12 @@ def build_payload(dream, cfg, state, now_ts):
         "existing_facts": existing,
         "messages": chunk,
     }
+    if dream.fact_source() == "mnemosyne":
+        payload["task"] = ("extract candidate facts with mnemosyne_remember, scope=global, source=dreaming, "
+                           "veracity=stated, extract=false, extract_entities=false; verify each returned ID "
+                           "with mnemosyne_get. Never write MEMORY.md/USER.md or use fact_store.")
+        payload["memory_backend"] = {"provider": "mnemosyne", "database": dream.fact_store_path(),
+                                     "scope": "global", "writes_available": True}
     if getattr(dream, "KEYWORDS_ENABLED", False) and dream.fact_source() == "holographic":
         # holographic >= 0.6.0 finds a fact by words it does not contain only
         # through these; given at `add`, the fact never joins the nightly backlog.
@@ -270,7 +282,7 @@ def main():
         cfg = dream.CONFIG
         ext = dict(DEFAULTS, **(cfg.get("extract") or {}))
         source = dream.fact_source()
-        if source != "holographic":
+        if source not in ("holographic", "mnemosyne"):
             # The agent stores candidates with the holographic `fact_store` tool;
             # any other source is filled by its own provider or export.
             print(f"[dream-extract] fact_source={source}: extraction feeds only the holographic "
@@ -286,8 +298,8 @@ def main():
         # `memory:` without it, a value the scanner cannot read — is no fact_store tool either (review of
         # 2.9.6, Codex: "provider is not None" let an empty answer through).
         provider = dream.hermes_memory_settings().get("provider")
-        if provider is None or str(provider).strip() != "holographic":
-            print(f"[dream-extract] memory.provider={provider or 'not set'}: no fact_store tool in "
+        if provider is None or str(provider).strip() != source:
+            print(f"[dream-extract] memory.provider={provider or 'not set'}: no {source} write tool in "
                   "the session — extraction skipped, the cursor stays where it is", file=sys.stderr)
             print(json.dumps({"wakeAgent": False}))
             return 0

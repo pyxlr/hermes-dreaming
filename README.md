@@ -327,6 +327,17 @@ large and old raises a `pending_writes` alert. Two things follow:
 
 The dream consolidates *candidate* facts; where they come from is `fact_source` in `dreaming.json`.
 
+### Native Mnemosyne support
+
+Use `"fact_source": "mnemosyne"` to read the profile's private Mnemosyne database directly, without an export.
+The adapter reads active global working and episodic memories, excludes expired/superseded/private rows and keeps all database access read-only.
+Native cron prompts use Mnemosyne tools instead of Holographic tools and do not automatically copy provider facts into MEMORY.md or USER.md.
+Extraction requires deliberate cron enablement in Mnemosyne; default skip contexts remain unchanged.
+Corrections, replacements and forgetting require explicit human approval and provider-tool readback.
+See [Mnemosyne configuration and safety boundaries](docs/mnemosyne.md) for setup, stock-prompt migration, copy cleanup and verification.
+
+### Source reference
+
 | `fact_source` | where the facts are | extraction job | notes |
 |---|---|---|---|
 | `holographic` (default) | the Hermes holographic provider's SQLite store (`memory_store.db`, or `plugins.hermes-memory-store.db_path`) | ✅ via `fact_store` | enable with `memory.provider: holographic`; use **0.8.0 or later** — 0.2.0–0.7.x refuse every `fact_store` write from a cron job, so extraction and keywords store nothing (`install.py --check` warns). ⚠️ It **left the Hermes core on 2026-10-11** (Hermes v0.21.7): `hermes update` installs the plugin [itpartypattaya/hermes-plugin-holographic](https://github.com/itpartypattaya/hermes-plugin-holographic) from the catalog in its place. The catalog entry may still pin an older release (0.6.1) — check with `install.py --check`; if that install failed and memory went off, see the plugin's README, "Memory went off after `hermes update`". With holographic `scope: user / chat / thread` the facts live in per-user / per-chat files the dream does not read by default and a cron job stores nothing — the report says so; see [One database per chat](#one-database-per-chat). Nothing else about this skill changes |

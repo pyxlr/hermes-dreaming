@@ -56,6 +56,7 @@ import shutil
 import difflib
 import hashlib
 import importlib
+import importlib.util
 import json
 import os
 import sys
@@ -268,15 +269,40 @@ def _existing(listed, script):
     return [j for j in listed if (j or {}).get("script") == script]
 
 
+def provider_prompts():
+    """Select templates from this home's fact source, without importing provider runtimes."""
+    spec = importlib.util.spec_from_file_location("_cron_dream_reader", Path(__file__).with_name("dream.py"))
+    if spec is None or spec.loader is None:
+        raise ValueError("dream.py is missing")
+    dream = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(dream)
+    dream.load_for_home(str(HOME))
+    if dream.config_problem():
+        raise ValueError(dream.config_problem())
+    if dream.fact_source() == "mnemosyne":
+        adapter = dream.mnemosyne_adapter()
+        return adapter.NIGHT_PROMPT, adapter.EXTRACT_PROMPT
+    return DREAM_PROMPT, EXTRACT_PROMPT
+
+
 def prompt_status(job):
     """Exact text only: local edits, missing prompts and other roles stay custom."""
     role = {DREAM_SCRIPT: "DREAM_PROMPT", EXTRACT_SCRIPT: "EXTRACT_PROMPT"}.get(job.get("script"))
-    current = {"DREAM_PROMPT": DREAM_PROMPT, "EXTRACT_PROMPT": EXTRACT_PROMPT}.get(role)
+    night, extract = provider_prompts()
+    current = {"DREAM_PROMPT": night, "EXTRACT_PROMPT": extract}.get(role)
     text = job.get("prompt")
     if role is None or not isinstance(text, str):
         return "custom"
     if text == current:
         return "current"
+    if text in (DREAM_PROMPT, EXTRACT_PROMPT):
+        return "stale-stock"
+    spec = importlib.util.spec_from_file_location("_cron_mnemosyne", Path(__file__).with_name("dream_mnemosyne.py"))
+    if spec is not None and spec.loader is not None:
+        adapter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(adapter)
+        if text in (adapter.NIGHT_PROMPT, adapter.EXTRACT_PROMPT):
+            return "stale-stock"
     history = json.loads(Path(__file__).with_name("cron-prompt-history.json").read_text(encoding="utf-8"))
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
     return "stale-stock" if digest in history[role] else "custom"
@@ -747,8 +773,9 @@ def _build(args, supplied, listed, expected, skill):
                 result.append({"action": "skip-role", "script": script, "id": job["id"],
                                "state": job_state(job), "updates": {}})
             continue
+        night_prompt, extract_prompt = provider_prompts()
         plan = dict(script=script, name=f"{args.name_prefix}: {labels[role]}", schedule=schedule,
-                    prompt={"night": DREAM_PROMPT, "extract": EXTRACT_PROMPT, "sweep": ""}[role])
+                    prompt={"night": night_prompt, "extract": extract_prompt, "sweep": ""}[role])
         if selected and not args.force:
             if len(group) > 1 and not ids:
                 raise ValueError(f"{role}: duplicate jobs require exact --job-id before any changes")

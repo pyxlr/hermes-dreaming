@@ -160,6 +160,8 @@ def main(argv=None):
     ap.add_argument("--not-duplicates", metavar="D-N",
                     help="the human said the two facts of merge proposal D-N are different: it is closed and the "
                          "pair is never asked about again")
+    ap.add_argument("--not-mnemosyne-duplicates", metavar="PAIR_KEY",
+                    help="mark an exact pair from the current Mnemosyne report as distinct")
     ap.add_argument("--stale", metavar="D-N",
                     help="merge proposal D-N no longer matches the store (the merge answered changed_since): "
                          "closed, the dream asks anew if the facts still look alike")
@@ -182,6 +184,22 @@ def main(argv=None):
         if not held:
             print("the dream's state lock could not be taken — nothing written, try again", file=sys.stderr)
             return 1
+        if args.not_mnemosyne_duplicates:
+            d = _dream()
+            report = d._read_state_file(os.path.join(HOME, "cache/dream.json"))[0]
+            key = args.not_mnemosyne_duplicates
+            pair = next((p for p in report.get("mnemosyne_duplicates", []) if p.get("pair_key") == key), None)
+            if d.fact_source() != "mnemosyne" or pair is None:
+                print("no matching Mnemosyne pair in this home's report", file=sys.stderr)
+                return 1
+            path = d._state_default("DREAM_SEEN_STATE", "seen")
+            seen = d._load_state_file(path)
+            seen.setdefault("dup_not", {})[key] = {
+                "at": datetime.now(timezone.utc).isoformat(),
+                "fact_ids": [pair[s]["fact_id"] for s in ("keep", "copy")]}
+            d._write_private(path, json.dumps(seen, ensure_ascii=False))
+            print("Mnemosyne pair marked distinct")
+            return 0
         return _run(ap, args)
 
 

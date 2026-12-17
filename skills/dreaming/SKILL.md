@@ -39,7 +39,8 @@ in each of them (`references/scoring.md`, "Every language").
 - The three gates installed in `~/.hermes/scripts/` and a config `~/.hermes/dreaming.json`:
   `python3 "${HERMES_SKILL_DIR}/scripts/install.py"` (README: installation).
 - A fact source: the Hermes `holographic` memory provider (default), `sqlite` / `jsonl` export,
-  or `none` (memory files only). Extraction works with `holographic` only (`fact_store` tool).
+  `mnemosyne` (native private BEAM store), or `none` (memory files only).
+  Extraction works with `holographic` (`fact_store`) and `mnemosyne` (`mnemosyne_remember`).
   Extra sources (`extra_fact_sources` in `dreaming.json`) are read beside it: their facts carry `source`, never `store`, and reach only `memory`.
 - holographic ≥ 0.19.0 (`fact_store merge`) for the "merge?" questions about duplicate facts (step 7e) and for
   merging a retelling the extraction run just stored (step 9). With an older provider both are off
@@ -47,6 +48,36 @@ in each of them (`references/scoring.md`, "Every language").
   holographic ≥ 0.34.0 refuses a merge that would drop a detail only the copy says (a number, a version, a host, an
   address, a "not") unless the call carries `accept_loss: true` — the human's "merge, I know" (step 7e).
 - Python 3 standard library. No network and no API keys, unless the optional cloud judge is turned on.
+
+## Mnemosyne branch
+
+When `memory_backend.provider` is `mnemosyne`, use this branch instead of the Holographic write steps below.
+Do not call `fact_store` or `fact_feedback` for Mnemosyne IDs.
+The script reads only active global working/episodic memories, never another session's private memories or the shared surface.
+Candidates are already stored in Mnemosyne: do not copy promotions or new facts into MEMORY.md or USER.md automatically.
+Review their evidence and ask about ambiguity, conflicts, decay and `mnemosyne_duplicates`.
+No mutation follows merely from a score, a decay question or a duplicate suggestion.
+Duplicate questions identify both exact IDs and full texts; a human must approve the specific pair and final text before replacement.
+Before a correction, replacement or explicit forget request, call `mnemosyne_get` for every affected ID and compare full content with the approved proposal.
+On changed content, wrong scope, absent tools or backend unavailability, stop rather than guessing or falling back to file memory.
+Native writes require `memory_backend.writes_available=true` in nightly jobs.
+Use `mnemosyne_update` for an approved working-memory correction and verify exact content with `mnemosyne_get`.
+Episodic corrections use the replacement workflow instead because the provider's update tool only updates working memories.
+For an approved replacement, first `mnemosyne_remember` the final text with explicit `scope=global`, `source=dreaming`, appropriate veracity, `extract=false` and `extract_entities=false`.
+Read the new ID back before invalidating approved predecessors with `mnemosyne_invalidate`, `replacement_id=<verified new ID>` and `bank=private`.
+Check the invalidation response and recall the predecessor text to verify it no longer surfaces.
+`mnemosyne_get` alone does not expose validity, so failed or staged invalidation remains incomplete.
+Never remove a predecessor after a failed or queued replacement.
+For a human's explicit forget request, use `mnemosyne_forget` on the exact ID and verify absence using `mnemosyne_get`.
+Readback does not provide compare-and-swap: concurrent changes remain a provider API limitation, not an atomic merge guarantee.
+A staged/pending response is queued for approval, not saved; never apply pending writes yourself.
+Extraction uses `mnemosyne_remember` with explicit global scope, stated veracity only for actual human statements, and provenance from `source_session`, `source_message_id` and `observed_at` when supplied.
+Check `existing_facts` including paraphrases on every retry, then verify each returned ID with `mnemosyne_get`.
+Never merge, invalidate, forget or run Sleep during extraction.
+Sleep/consolidation stays Mnemosyne-owned and runs only on an explicit request, not every nightly report.
+The copy sweep removes this plugin's indexed copies of deleted, expired or superseded memories; it does not delete provider memories, Hermes source sessions or external backups.
+Classic `memory_pressure` and `md_decays` remain a separate optional bootstrap-file maintenance task.
+See `docs/mnemosyne.md` in the repository for configuration, isolation and limitations.
 
 ## How to Run
 

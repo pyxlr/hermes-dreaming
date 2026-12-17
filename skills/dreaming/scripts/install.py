@@ -256,6 +256,20 @@ def check_fact_source(home, dream, r):
         r.ok("fact_source 'none' — the dream reviews the memory files only (no candidates to promote)")
         return
     path = dream.fact_store_path()
+    if source == "mnemosyne":
+        note = dream.fact_store_note(str(home))
+        if note:
+            r.warn(note)
+        if not path or not os.path.isfile(path):
+            r.warn(f"Mnemosyne store missing ({path}); no native facts are read yet")
+            return
+        try:
+            facts = dream.load_facts()
+            r.ok(f"Mnemosyne private store present ({path}); {len(facts)} active global facts")
+        except (sqlite3.Error, ValueError, OSError) as exc:
+            r.bad(f"Mnemosyne store cannot be read safely: {exc}")
+        r.ok("Mnemosyne writes use provider tools; staged writes require human approval; sleep is explicit only")
+        return
     if source != "holographic":
         if not path:
             r.bad(f"fact_source '{source}' needs fact_store_path in dreaming.json")

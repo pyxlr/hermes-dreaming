@@ -515,6 +515,8 @@ def fact_store_note(home=None):
     Said in the report, the diary and `install.py --check`, and the extraction gate stops on it: the pass itself
     still works (the memory-file review needs no facts), but promotions stay empty for a reason the user should
     know — not because nothing was said (external review, 2026-10-13)."""
+    if fact_source() == "mnemosyne":
+        return mnemosyne_adapter().write_note(mnemosyne_context(), home or HOME)
     if fact_source() != "holographic":
         return None
     if ".".join(_STORE) in hermes_config_unread(home):
@@ -556,7 +558,7 @@ def fact_store_note(home=None):
 CHAT_STORE_DIRS = {"user": "holographic-users", "chat": "holographic-chats", "thread": "holographic-chats"}
 # A fact id the diary tags and the sweep's index keeps: a number (the shared store), "<chat store key>#<number>", or
 # "<label>#<token>" of an extra fact source, whose rows may be keyed by words, slugs or UUIDs (`EXTRA_ID_RE`).
-_FACT_ID = r"(?:[A-Za-z0-9_.-]+#[A-Za-z0-9_.-]{1,64}|\d+)"
+_FACT_ID = r"(?:[A-Za-z0-9_.-]+#[A-Za-z0-9_.-]{1,64}|[A-Za-z0-9_.-]{1,64})"
 FACT_ID_RE = re.compile(_FACT_ID)
 
 
@@ -854,7 +856,27 @@ def messages_by_store(messages):
     return out
 
 
-FACT_SOURCES = ("holographic", "none", "sqlite", "jsonl")
+FACT_SOURCES = ("holographic", "mnemosyne", "none", "sqlite", "jsonl")
+
+
+def mnemosyne_adapter():
+    """Load the dependency-free provider reader beside this script."""
+    spec = importlib.util.spec_from_file_location(
+        "_dream_mnemosyne", Path(__file__).with_name("dream_mnemosyne.py"))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Mnemosyne adapter is missing")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def mnemosyne_context():
+    """Narrow context for callers that load this script without registering its module."""
+    return types.SimpleNamespace(_hermes_config_parsed=_hermes_config_parsed,
+                                 _hermes_config_text=_hermes_config_text, _scan_block=_scan_block,
+                                 hermes_enabled=hermes_enabled, hermes_memory_settings=hermes_memory_settings,
+                                 same_file=same_file, fact_store_path=fact_store_path,
+                                 mnemosyne_settings=SETTINGS.CONFIG.get("mnemosyne") or {})
 
 
 def fact_source():
@@ -880,6 +902,8 @@ def fact_store_path(home=None):
     home = home or HOME
     raw = os.environ.get("DREAM_FACT_STORE") or SETTINGS.CONFIG.get("fact_store_path")
     if not raw:
+        if fact_source() == "mnemosyne":
+            return mnemosyne_adapter().provider_path(mnemosyne_context(), home)
         if fact_source() != "holographic" or ".".join(_STORE) in hermes_config_unread(home):
             return None
         raw = _hermes_plugin_db_path(home) or "memory_store.db"
@@ -1544,6 +1568,14 @@ def load_facts(db=None):
         return []
     if src == "holographic":
         return _load_holographic(path)
+    if src == "mnemosyne":
+        facts, _ids, ambiguous = mnemosyne_adapter().read(path, _now())
+        for fact in facts:
+            fact["created_at"] = _ts_text(fact["created_at"])
+            fact["updated_at"] = _ts_text(fact["updated_at"])
+        if ambiguous:
+            print(f"[dream] warn: {len(ambiguous)} ambiguous Mnemosyne IDs omitted", file=sys.stderr)
+        return facts
     cols = dict(DEFAULT_FACT_COLUMNS, **(SETTINGS.CONFIG.get("fact_columns") or {}))
     return _read_generic_facts(path, src, cols, SETTINGS.CONFIG.get("fact_table"))
 
@@ -5923,7 +5955,7 @@ def load_inputs(window_days, corr_days, mem_md, rejected_state_path=None, seen_s
     extra_unread = []
     try:
         facts, unreadable = load_all_facts(extra_unread=extra_unread), None
-    except sqlite3.Error as exc:
+    except (sqlite3.Error, ValueError) as exc:
         facts, unreadable = [], f"{type(exc).__name__}: {exc}"
         print(f"[dream] warn: the fact store cannot be read ({unreadable}) — no facts tonight", file=sys.stderr)
         # The extra sources come after it and were never opened: the report says so rather than "0 facts".
@@ -7207,6 +7239,52 @@ def run(window_days, corr_days, md_decay_days, mem_md, asked_state_path=None,
     if SETTINGS.CONFIG.get("task_outcomes") is True:
         # Counts/enums only: no new copy of corrections, source text, or attempt/fact identifiers in state/diary.
         result["task_outcomes"] = memory_experience()
+    if inputs.fact_source == "mnemosyne":
+        result["memory_backend"] = {"provider": "mnemosyne", "database": fact_store_path(),
+                                    "scope": "global", "writes_available": not bool(store_note),
+                                    "write_note": store_note,
+                                    "consolidation": "provider_owned_explicit_only"}
+        by_id = {f["fact_id"]: f for f in facts if f.get("memory_provider") == "mnemosyne"}
+        for key in ("promotions", "new_facts", "fact_decays", "conflicts", "ephemeral_events"):
+            for item in result[key]:
+                if not isinstance(item, dict):
+                    continue
+                fact = by_id.get(item["fact_id"])
+                if fact:
+                    item.update(memory_provider="mnemosyne", memory_store=fact["memory_store"], already_stored=True)
+        eligible = [f for f in by_id.values() if not classify_unsafe(f["content"])
+                    and not any(s["fact_id"] == f["fact_id"] for s in suppressed)
+                    and len(f["content"]) <= SETTINGS.DUP_MAX_CHARS]
+        if SETTINGS.DUP_ENABLED:
+            try:
+                pairs, _checks = find_duplicate_pairs(eligible, SETTINGS.DUP_MAX_PAIR_CHECKS)
+                bucket = seen.setdefault("mnemosyne_duplicates", {})
+                occupied = {item["fact_id"] for section in (result["conflicts"], result["fact_decays"])
+                            for item in section}
+                candidates = [dict(p, pair_key=pair_key(by_id[p["a"]]["content"], by_id[p["b"]]["content"]))
+                              for p in pairs if not {p["a"], p["b"]} & occupied]
+                candidates = [p for p in candidates if p["pair_key"] not in (seen.get("dup_not") or {})]
+                pairs = unseen(candidates, bucket, now, cooldown_days=SETTINGS.DUP_COOLDOWN_DAYS,
+                               key=lambda p: p["pair_key"])
+                chosen, used = [], set()
+                for p in pairs:
+                    if len(chosen) < SETTINGS.DUP_PER_NIGHT and not {p["a"], p["b"]} & used:
+                        chosen.append(p)
+                        used.update((p["a"], p["b"]))
+                result["mnemosyne_duplicates"] = [
+                    {"keep": {"fact_id": p["a"], "content": by_id[p["a"]]["content"]},
+                     "copy": {"fact_id": p["b"], "content": by_id[p["b"]]["content"]},
+                     "why": p["why"], "pair_key": p["pair_key"], "approval_required": True}
+                    for p in chosen]
+                if seen_state_path and chosen:
+                    for p in chosen:
+                        bucket[p["pair_key"]] = {"at": now.isoformat(), "fact_ids": [p["a"], p["b"]]}
+                    pending = seen.setdefault("_pending", {"generated_at": generated_at})
+                    pending.setdefault("seen", {})["mnemosyne_duplicates"] = [p["pair_key"] for p in chosen]
+                    _write_private(seen_state_path, json.dumps(seen, ensure_ascii=False))
+            except DupBudget:
+                result["stats"]["mnemosyne_duplicates_skipped"] = "budget"
+        result["stats"]["mnemosyne_duplicates"] = len(result.get("mnemosyne_duplicates", []))
     return result
 
 
@@ -7581,6 +7659,29 @@ def _preview_hashes(content):
 def load_forgotten(db=None, errors=None):
     """{fact_id: forgotten_at} from the store's tombstones; {} when the source is not holographic, the store
     is missing, or the provider is older than 0.8.0 (no `forgotten` table)."""
+    if fact_source() == "mnemosyne" and not db:
+        path = fact_store_path()
+        if not path or not os.path.exists(path):
+            if errors is not None:
+                errors.append("Mnemosyne store missing: copy cleanup skipped")
+            return {}
+        try:
+            binding = _read_state_file(os.path.join(HOME, "cache/dream-mnemosyne-store.json"))[0]
+            if not same_file(binding.get("database"), path):
+                if binding and errors is not None:
+                    errors.append("Mnemosyne copy index belongs to another database: cleanup skipped")
+                return {}
+            facts, _visible, ambiguous = mnemosyne_adapter().read(path, _now())
+            active = {f["fact_id"] for f in facts}
+            indexed = _read_state_file(_state_default("DREAM_DIARY_INDEX", "diary_index"))[0]
+            state = _read_state_file(_state_default("DREAM_FORGET_STATE", "forget_sweep"))[0]
+            owed = set(state.get("swept") or {})
+            return {mid: _now().isoformat() for mid in (set(indexed) | owed) - active - ambiguous
+                    if mnemosyne_adapter().ID_RE.fullmatch(mid)}
+        except (sqlite3.Error, ValueError, OSError) as exc:
+            if errors is not None:
+                errors.append(f"Mnemosyne copy cleanup skipped: {exc}")
+            return {}
     if fact_source() != "holographic" and not db:
         return {}
     path = db or fact_store_path()
@@ -7886,7 +7987,7 @@ def scrub_result(result):
 # The lists of a pass's output whose counts open the wake gate (`precheck.actionable_keys`): list -> its count.
 _GATE_COUNTS = (("new_facts", "new_facts_reviewed"), ("promotions", "promotions"), ("fact_decays", "fact_decays"),
                 ("conflicts", "conflicts"), ("quarantined", "quarantined"),
-                ("duplicate_pairs", "duplicate_pairs_published"))
+                ("duplicate_pairs", "duplicate_pairs_published"), ("mnemosyne_duplicates", "mnemosyne_duplicates"))
 
 
 def _keeping_counts(payload, scrub):
@@ -8049,10 +8150,24 @@ def _index_current_facts(db, home, index_path):
     """The diary index refreshed from the facts the stores hold now (`forget_sweep`). A store that cannot be read
     leaves the index as it was, with a warning: the sweep itself goes on."""
     facts = []
-    store = db or (fact_store_path() if fact_source() == "holographic" else None)
+    if not db and fact_source() == "mnemosyne":
+        binding_path = os.path.join(home, "cache/dream-mnemosyne-store.json")
+        binding = _read_state_file(binding_path)[0]
+        path = fact_store_path()
+        if binding and not same_file(binding.get("database"), path):
+            return
+        if not binding:
+            if _read_state_file(index_path)[0]:
+                print("[dream] warn: unbound copy index present: use isolated Mnemosyne state paths", file=sys.stderr)
+                return
+            if not path or not os.path.isfile(path):
+                return
+            os.makedirs(os.path.dirname(binding_path), exist_ok=True)
+            _write_private(binding_path, json.dumps({"database": os.path.realpath(path)}))
+    store = db or (fact_store_path() if fact_source() in ("holographic", "mnemosyne") else None)
     if store and os.path.exists(store):
         try:
-            facts += _load_holographic(store)
+            facts += load_facts() if not db and fact_source() == "mnemosyne" else _load_holographic(store)
         except (sqlite3.Error, OSError) as exc:
             print(f"[dream] warn: diary index not updated for the shared store: {exc}", file=sys.stderr)
     if not db:
